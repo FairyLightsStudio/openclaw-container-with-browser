@@ -20,7 +20,6 @@ import {
   runOpenClawAgentWriteTransaction,
   type OpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
-import { readSessionGoalOperationInDatabase } from "./goals-operation-receipts.js";
 import type {
   SessionColdArchive,
   SessionColdExternalization,
@@ -37,7 +36,10 @@ import {
   decodeSessionColdRecords,
   verifyPublishedSessionColdArchive,
 } from "./session-cold-storage-codec.js";
-import { detachArchivedSessionInTransaction } from "./session-cold-storage-detach.worker.js";
+import {
+  detachArchivedSessionInTransaction,
+  type PreparedColdDetachment,
+} from "./session-cold-storage-detach.worker.js";
 import { readSessionColdStorageProtection } from "./session-cold-storage-eligibility.js";
 import type { SessionColdRestorationGuard } from "./session-cold-storage-guard.types.js";
 import { retainSessionColdNavigationInTransaction } from "./session-cold-storage-navigation.js";
@@ -80,7 +82,6 @@ export type SessionColdMutationPlan = { databaseOptions: SessionColdPlan["databa
       kind: "cold-detach";
       storePath: string;
       candidate: SessionDetachmentCandidate;
-      admissionIdentities: string[];
     }
   | { kind: "cold-sweep"; sessionId: string; afterSeq?: number; maxRows: number }
   | {
@@ -282,6 +283,7 @@ export function mutateSessionColdTranscriptInWorker(
     | undefined,
   onCommit: (database: OpenClawAgentDatabase, validation?: SessionSourceValidation) => void,
   sourceGuard?: ReturnType<typeof prepareSessionColdSourceGuard>,
+  preparedDetach?: PreparedColdDetachment,
 ): SessionColdMutationResult {
   const startedAt = performance.now();
   const completed = runOpenClawAgentWriteTransaction(
@@ -303,7 +305,7 @@ export function mutateSessionColdTranscriptInWorker(
             database,
             plan.storePath,
             plan.candidate,
-            plan.admissionIdentities,
+            preparedDetach,
             () => onCommit(database),
           ),
         );
@@ -399,7 +401,7 @@ export function mutateSessionColdTranscriptInWorker(
         }
       } else {
         if (plan.guard?.kind === "turn") {
-          const { sessionKey, options, goalOperation } = plan.guard;
+          const { sessionKey, options } = plan.guard;
           const kernel = createSessionTranscriptTurnKernel(
             {
               agentId: plan.guard.agentId,
@@ -421,16 +423,7 @@ export function mutateSessionColdTranscriptInWorker(
           if (
             (plan.guard.requireActive &&
               resolveSessionWorkStartError(sessionKey, selected?.entry)) ||
-            (!kernel.resolveExpectedEntry(selected) &&
-              !(
-                selected?.entry.sessionId === options.expectedSessionId &&
-                goalOperation &&
-                readSessionGoalOperationInDatabase(database, {
-                  sessionKey,
-                  expectedSessionId: options.expectedSessionId,
-                  operation: goalOperation,
-                })
-              ))
+            !kernel.resolveExpectedEntry(selected)
           ) {
             return { ...result, turnRebound: sqliteSessionTranscriptTurnRebound(selected, "") };
           }
