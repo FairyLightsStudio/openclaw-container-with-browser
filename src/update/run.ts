@@ -62,7 +62,6 @@ import { runCheckRelease, runPluginMaintenance } from "./release-commands.js";
 import {
   captureServingRelease,
   readReleaseSchemas,
-  ServingReleaseError,
   verifyServingRelease,
   type ServingRelease,
 } from "./serving-release.js";
@@ -385,6 +384,7 @@ export async function prepareUpdate(params: {
           (firstSwitch?.devTarget && resolveDevUpdateTargetRevision(firstSwitch.devTarget)),
         timeoutMs: remainingMs(),
         staging: staging.path,
+        npm: nodeNpm,
         onReplaySkipped: async (detail) => {
           await recordStep({ step: "prepare:local-replay", status: "completed", detail });
         },
@@ -593,7 +593,7 @@ export async function prepareUpdate(params: {
         warn: (message) => warnings.push(message),
       });
       if (target.kind === "git" && target.checkout !== runningRoot) {
-        await markForwarding(target.checkout, launcher, prefix);
+        await markForwarding(target.checkout, launcher, env);
       }
       if (warnings.length > 0) {
         await recordStep({
@@ -616,7 +616,7 @@ export async function prepareUpdate(params: {
       }
       if (frontend) {
         try {
-          await markForwarding(frontend.root, launcher, prefix);
+          await markForwarding(frontend.root, launcher, env);
         } catch (error) {
           await recordStep({
             step: "forwarding",
@@ -686,9 +686,6 @@ export async function prepareUpdate(params: {
       }
     }
   } catch (error) {
-    if (error instanceof ServingReleaseError) {
-      return await fail(error.reason, error.message);
-    }
     return await fail(
       "update-failed",
       "The update failed before anything changed. The current version is still running.",
