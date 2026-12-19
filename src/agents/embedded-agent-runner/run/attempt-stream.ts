@@ -26,7 +26,7 @@ import {
   shouldWarnPromptCacheDrop,
   type MeasuredRequestContext,
 } from "../prompt-cache-request-observer.js";
-import { getProviderPromptState } from "../provider-prompt-state.js";
+import { checkpointSummaryRequest, getProviderPromptState } from "../provider-prompt-state.js";
 import { readReservedMcpNames } from "../session-prompt-state.js";
 import { repairRejectedThinkingReplayInSessionManager } from "../thinking-replay-repair.js";
 import {
@@ -342,8 +342,14 @@ export function installEmbeddedAttemptStreamGuards(
   }
   const modelCallSequence = (attempt.modelCallSequence ??= { value: 0 });
   const firstModelCallNumber = modelCallSequence.value + 1;
+  let providerRequestStartedAt: number | undefined;
+  let boundaryCompaction: { summaryStarted: boolean } | undefined;
   let modelResponseTerminal = false;
   let activeModelCallId: string | undefined;
+  const emitModelDispatch = () => {
+    input.setup.prepStages.mark("model-dispatch");
+    input.setup.emitPrepStageSummary("model-dispatch");
+  };
   installStreamWrapper(wrapStreamFnWithDiagnosticModelCallEvents, {
     config: attempt.config,
     runId: attempt.runId,
@@ -389,9 +395,16 @@ export function installEmbeddedAttemptStreamGuards(
     onStarted: (callId) => {
       activeModelCallId = callId;
       modelResponseTerminal = false;
-      if (modelCallSequence.value === firstModelCallNumber) {
-        input.setup.prepStages.mark("model-dispatch");
-        input.setup.emitPrepStageSummary("model-dispatch");
+      if (boundaryCompaction) {
+        boundaryCompaction.summaryStarted ||= checkpointSummaryRequest.getStore() === true;
+      } else if (modelCallSequence.value === firstModelCallNumber) {
+        if (providerRequestStartedAt !== undefined) {
+          input.setup.recordPrepWait?.(
+            "model-dispatch.provider-request-preparation",
+            providerRequestStartedAt,
+          );
+        }
+        emitModelDispatch();
       }
       attempt.onExecutionPhase?.({
         phase: "model_call_started",
@@ -404,6 +417,35 @@ export function installEmbeddedAttemptStreamGuards(
   });
   return {
     normalizeToolCallIds,
+    measureRequestBoundaryCompaction: async (compact: () => Promise<void>) => {
+      if (modelCallSequence.value >= firstModelCallNumber || !input.setup.recordPrepWait) {
+        return compact();
+      }
+      const startedAt = Date.now();
+      const timing = { summaryStarted: false };
+      boundaryCompaction = timing;
+      let completed = false;
+      try {
+        await compact();
+        completed = true;
+      } finally {
+        boundaryCompaction = undefined;
+        input.setup.recordPrepWait(
+          timing.summaryStarted
+            ? "model-dispatch.compaction-summary"
+            : "model-dispatch.compaction-check",
+          startedAt,
+        );
+        if (!completed || modelCallSequence.value >= firstModelCallNumber) {
+          emitModelDispatch();
+        }
+      }
+    },
+    startProviderRequestPreparation: () => {
+      if (modelCallSequence.value < firstModelCallNumber) {
+        providerRequestStartedAt = Date.now();
+      }
+    },
     onModelRequest: async (
       ...args: [
         ...Parameters<typeof cacheObserver.onModelRequest>,
