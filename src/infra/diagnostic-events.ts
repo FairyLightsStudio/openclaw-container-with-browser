@@ -75,6 +75,7 @@ import {
 } from "./diagnostic-trace-context.js";
 import {
   hasDiagnosticTracePropagationConsumer,
+  noteCronAttemptTrace,
   noteDashboardHarnessTrace,
   prepareDiagnosticTracePropagation,
   resetDiagnosticTracePropagationForTest,
@@ -803,6 +804,7 @@ export type DiagnosticEventPrivateData = Readonly<{
   toolContent?: DiagnosticToolCallContent;
   messageContent?: { userPrompt?: string; finalResponse?: string };
   harnessContent?: { userPrompt?: string; finalResponse?: string };
+  restartTraceparent?: string;
 }>;
 
 export type DiagnosticExporterPrivateData = DiagnosticEventPrivateData &
@@ -1166,6 +1168,15 @@ type EmitDiagnosticEventOptions = {
   otelListenersOnly?: true;
 };
 
+type IngressRunTraceListener = (runId: string, trace: DiagnosticTraceContext | undefined) => void;
+const ingressRunTrace = new AsyncContext<IngressRunTraceListener>(
+  Symbol.for("openclaw.diagnostics.ingressRunTrace"),
+);
+
+export function runWithIngressDiagnostics<T>(onTrace: IngressRunTraceListener, run: () => T): T {
+  return ingressRunTrace.run(onTrace, run);
+}
+
 const subagentDiagnosticRun = new AsyncContext<{
   ownsRun: (runId: string) => boolean;
   completed?: DiagnosticTraceContext;
@@ -1213,6 +1224,12 @@ function emitDiagnosticEventWithTrust(
       event.type === "harness.run.error") &&
     event.runId
   ) {
+    if (event.type === "run.started" || event.type === "run.completed") {
+      ingressRunTrace.getStore()?.(
+        event.runId,
+        event.type === "run.completed" ? event.trace : undefined,
+      );
+    }
     const scope = subagentDiagnosticRun.getStore();
     if (scope?.ownsRun(event.runId)) {
       subagentTrigger = !event.trigger || event.trigger === "user";
@@ -1282,7 +1299,7 @@ function emitDiagnosticEventWithTrust(
       (enriched.type === "harness.run.started" ||
         enriched.type === "harness.run.completed" ||
         enriched.type === "harness.run.error")) ||
-    (internal && enriched.type === "message.processed" && enriched.channel === "cron")
+    (internal && enriched.type === "message.processed")
   ) {
     const owner = cronRun.getStore();
     if (
@@ -1292,6 +1309,9 @@ function emitDiagnosticEventWithTrust(
         : owner.ownsHarness(enriched.runId))
     ) {
       cronJob = owner.job;
+      if (enriched.type === "harness.run.started") {
+        noteCronAttemptTrace(enriched.trace, cronJob.id);
+      }
     }
   }
   const trustedTraceContext = options.trustedTraceContext === true;
@@ -1374,7 +1394,11 @@ function emitDiagnosticEventWithTrust(
   if (queued) {
     scheduleAsyncDiagnosticDrain(state);
   } else if (interested) {
-    dispatchDiagnosticEvent(state, enriched, metadata, privateData, { hostPluginId, cronJob });
+    dispatchDiagnosticEvent(state, enriched, metadata, privateData, {
+      hostPluginId,
+      cronJob,
+      otelListenersOnly: options.otelListenersOnly,
+    });
   }
 }
 
@@ -1432,6 +1456,12 @@ export function emitDiagnosticEvent(event: DiagnosticEventInput) {
 
 export function emitDiagnosticEventWithTrustedTraceContext(event: DiagnosticEventInput) {
   emitDiagnosticEventWithTrust(event, false, { trustedTraceContext: true });
+}
+
+export function emitCronCommandTrace(
+  event: Extract<DiagnosticEventInput, { type: "exec.process.completed" }>,
+) {
+  emitDiagnosticEventWithTrust(event, false, { internal: true, otelListenersOnly: true });
 }
 
 export function emitInternalDiagnosticEvent(
