@@ -133,11 +133,11 @@ export function Editor(props: EditorProps & { phoneLayout: boolean; selectedJob?
           <ScheduleDetails {...props} />
         </fieldset>
         <div class="settings-group cron-editor-card cron-editor-placement">
-          <Show when={editableJob()} keyed>
+          <Show when={editableJob()}>
             {(job) => (
               <div class="settings-row cron-editor-active">
                 <span class="settings-row__title">{t("cron.detail.active")}</span>
-                <EnabledSwitch {...props} job={job} />
+                <EnabledSwitch {...props} job={job()} />
               </div>
             )}
           </Show>
@@ -231,7 +231,13 @@ export function Editor(props: EditorProps & { phoneLayout: boolean; selectedJob?
         ) : undefined}
       </div>
       {props.mode === "create" && props.canManage ? (
-        <EditorActions {...props} onCancel={() => props.onClosePanel()} />
+        <EditorActions
+          {...props}
+          onCancel={() => {
+            props.onCancelEdit();
+            props.onClosePanel();
+          }}
+        />
       ) : props.mode === "job" && props.phoneLayout && props.editingJob ? (
         <EditorActions {...props} onCancel={() => props.onCancelEdit()} />
       ) : undefined}
